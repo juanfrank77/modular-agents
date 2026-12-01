@@ -26,6 +26,10 @@ class BusinessToolError(Exception):
 
 # Mail providers supported by the ARCHIVE_EMAIL / MARK_READ actions.
 MAIL_PROVIDERS = ("gmail", "outlook")
+# Toolkits supported by AUTH_CONNECT's managed sign-in link.
+AUTH_CONNECT_TOOLKITS = ("gmail", "outlook")
+
+
 def _require_gmail(tools: "BusinessTools") -> "GmailTool":
     """Return the Gmail tool, or raise a scoped error if it is unavailable.
 
@@ -196,6 +200,41 @@ async def _run_mark_read(tools: "BusinessTools", args: dict[str, str]) -> str:
     return f"✅ Marked {len(ids)} message(s) read via {provider}"
 
 
+async def _run_auth_connect(tools: "BusinessTools", args: dict[str, str]) -> str:
+    """Mint a Composio sign-in link for a toolkit and return it to the user.
+
+    SECURITY: the returned link binds whoever signs in to the agent identity
+    — it must only be sent to authorized chats (``handle()`` already gates
+    every event through the pairing check before actions can run).
+    """
+    toolkit = (args.get("toolkit") or "").strip().lower()
+    if toolkit not in AUTH_CONNECT_TOOLKITS:
+        raise BusinessToolError(
+            f"Unknown toolkit '{toolkit}' for AUTH_CONNECT — "
+            "supported toolkits: gmail, outlook."
+        )
+    composio = getattr(tools, "composio", None)
+    if composio is None:
+        raise BusinessToolError(
+            "Composio unavailable — COMPOSIO_API_KEY not set or the SDK "
+            "failed to initialise."
+        )
+    result = await composio.create_connection_link(toolkit)
+    _check_error(result)
+    url = result.get("redirect_url")
+    if not url:
+        raise BusinessToolError(
+            "Composio did not return a sign-in link for the connection."
+        )
+    return (
+        f"🔐 Connect your {toolkit.capitalize()} account — open this link "
+        "in a browser, click it, and sign in:\n"
+        f"{url}\n"
+        "Once you sign in, the account is bound to the agent and mail "
+        "actions will work."
+    )
+
+
 async def _run_read_local_file(tools: "BusinessTools", args: dict[str, str]) -> str:
     path = args["path"]
     result = await tools.local_file.read_file(path)
@@ -322,6 +361,23 @@ ACTIONS: dict[str, ActionSpec] = {
             f"Mark messages {a['message_ids']} read via {a.get('provider') or 'gmail'}"
         ),
         execute=_run_mark_read,
+    ),
+    "AUTH_CONNECT": ActionSpec(
+        required=["toolkit"],
+        defaults={},
+        schema={
+            "toolkit": {
+                "type": "string",
+                "enum": ["gmail", "outlook"],
+                "description": "Toolkit to connect (gmail or outlook)",
+            },
+        },
+        description=(
+            "Mint a sign-in link to connect a mail toolkit's account "
+            "(Gmail or Outlook) via Composio managed OAuth."
+        ),
+        describe=lambda a: f"Connect {a['toolkit']} via a Composio sign-in link",
+        execute=_run_auth_connect,
     ),
     "READ_LOCAL_FILE": ActionSpec(
         required=["path"],

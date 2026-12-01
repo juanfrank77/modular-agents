@@ -8,6 +8,13 @@ reply to email, draft a response, respond to [person]
 Help the user reach inbox zero efficiently by categorising, summarising,
 and drafting responses — without ever sending anything without explicit approval.
 
+## Mail integration (provider-neutral)
+The mail integration is whatever is connected — Gmail or Outlook. The
+mailbox to read comes from the reader profile's **Mailbox** preference
+(defaults to gmail when unspecified). If the selected provider's account
+is not connected, offer `ACTION: AUTH_CONNECT | toolkit=<provider>` to
+mint a sign-in link.
+
 ## When to use this vs email-digest
 - **email-triage** answers "what needs my attention right now?"
   Proposes inbox actions (mark read, archive, draft reply) and waits
@@ -54,4 +61,4 @@ Classify every email into one of:
 - Never send, forward, or reply without an ACTION: line and explicit approval
 - When drafting, match the user's communication style from preferences.md
 - If asked to "clean up inbox" or "archive noise", propose the action first:
-    ACTION: WRITE_LOW | Archive [N] newsletter/marketing emails
+    ACTION: ARCHIVE_EMAIL | message_ids=<id1,id2,...> [provider=outlook]

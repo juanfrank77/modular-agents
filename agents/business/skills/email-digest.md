@@ -14,8 +14,16 @@ On-demand only — no scheduling.
 
 ## Parameters
 - `days` (integer, default 7) — look back this many days
-- `folder` (string, default "INBOX") — IMAP folder to read from
+- `folder` (string, default "INBOX") — mailbox folder or label to read from
+  (Gmail label or Outlook folder)
 - `project_filter` (string, optional) — scope relevance to one project
+
+## Mail integration (provider-neutral)
+The mail integration is whatever is connected — Gmail or Outlook — so this
+skill works against either provider. The mailbox to read comes from the
+reader profile's **Mailbox** preference (defaults to gmail when
+unspecified). If the selected provider's account is not connected, offer
+`ACTION: AUTH_CONNECT | toolkit=<provider>` to mint a sign-in link.
 
 ## Reader profile (the lens)
 Driven by `memory/context/reader_profile.md` (per-installation,

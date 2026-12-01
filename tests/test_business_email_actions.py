@@ -201,3 +201,91 @@ class TestScopedFailures:
 
         assert "missing required argument 'message_ids'" in result
         agent.safety.check_action.assert_not_called()
+
+
+class TestAuthConnectAction:
+    @pytest.mark.asyncio
+    async def test_returns_message_with_sign_in_url(self):
+        agent = _make_agent()
+        composio = AsyncMock()
+        composio.create_connection_link = AsyncMock(
+            return_value={
+                "redirect_url": "https://connect.composio.dev/abc123",
+                "connection_request_id": "cr_1",
+            }
+        )
+        tools = _tools(composio=composio)
+        agent._tools = tools
+
+        result = await agent._handle_action_proposal(
+            "chat1", "ACTION: AUTH_CONNECT | toolkit=outlook"
+        )
+
+        assert "https://connect.composio.dev/abc123" in result
+        assert "sign in" in result
+        composio.create_connection_link.assert_awaited_once_with("outlook")
+        call_kwargs = agent.safety.check_action.call_args.kwargs
+        assert call_kwargs["action_type"].name == "WRITE_LOW"
+
+    @pytest.mark.asyncio
+    async def test_unknown_toolkit_is_scoped_error(self):
+        agent = _make_agent()
+        composio = AsyncMock()
+        composio.create_connection_link = AsyncMock()
+        agent._tools = _tools(composio=composio)
+
+        result = await agent._handle_action_proposal(
+            "chat1", "ACTION: AUTH_CONNECT | toolkit=slack"
+        )
+
+        assert "Unknown toolkit 'slack'" in result
+        composio.create_connection_link.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_composio_unavailable_is_scoped_error(self):
+        agent = _make_agent()
+        agent._tools = _tools(composio=None)
+
+        result = await agent._handle_action_proposal(
+            "chat1", "ACTION: AUTH_CONNECT | toolkit=gmail"
+        )
+
+        assert "❌ Action failed: Composio unavailable" in result
+
+    @pytest.mark.asyncio
+    async def test_link_error_surfaces_scoped_failure(self):
+        agent = _make_agent()
+        composio = AsyncMock()
+        composio.create_connection_link = AsyncMock(
+            return_value={"error": "404 auth config not found"}
+        )
+        agent._tools = _tools(composio=composio)
+
+        result = await agent._handle_action_proposal(
+            "chat1", "ACTION: AUTH_CONNECT | toolkit=gmail"
+        )
+
+        assert "❌ Action failed: 404 auth config not found" in result
+
+    @pytest.mark.asyncio
+    async def test_unauthorized_chat_never_executes_auth_connect(self):
+        agent = _make_agent()
+        composio = AsyncMock()
+        composio.create_connection_link = AsyncMock()
+        agent._tools = _tools(composio=composio)
+        # Unpaired chat → the handle() auth gate must short-circuit before
+        # the agent ever mints or sends a sign-in link.
+        agent.safety.pairing.is_paired = MagicMock(return_value=False)
+
+        event = AgentEvent(
+            type=EventType.USER_MESSAGE,
+            agent_name="business",
+            chat_id="stranger_chat",
+            text="ACTION: AUTH_CONNECT | toolkit=outlook",
+        )
+        response = await agent.handle(event)
+
+        assert response.text == "Unauthorized."
+        assert response.success is False
+        composio.create_connection_link.assert_not_awaited()
+        agent.safety.check_action.assert_not_awaited()

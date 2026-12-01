@@ -541,6 +541,7 @@ def _parse_action_type(raw: str) -> ActionType:
         "DRAFT": ActionType.WRITE_LOW,
         "ARCHIVE_EMAIL": ActionType.WRITE_LOW,
         "MARK_READ": ActionType.WRITE_LOW,
+        "AUTH_CONNECT": ActionType.WRITE_LOW,
         "READ_LOCAL_FILE": ActionType.READ,
         "WRITE_LOCAL_FILE": ActionType.WRITE_LOW,
         "READ": ActionType.READ,

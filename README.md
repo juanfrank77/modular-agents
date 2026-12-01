@@ -556,7 +556,7 @@ composio = ComposioTool(api_key=settings.composio_api_key, user_id=settings.comp
 result = await composio.execute("GMAIL_FETCH_EMAILS", max_results=10)
 ```
 
-The Business Agent includes ready-made `GmailTool` and `CalendarTool` wrappers in `agents/business/tools/` that map to common Composio slugs. Instantiate them with a `ComposioTool` instance. Wrappers degrade per-integration: a missing credential or SDK turns that one integration to `None` with a warning — the local calendar never depends on Composio.
+The Business Agent includes ready-made `GmailTool` and `CalendarTool` wrappers in `agents/business/tools/` that map to common Composio slugs. Instantiate them with a `ComposioTool` instance. Wrappers degrade per-integration: a missing credential or SDK turns that one integration to `None` with a warning — the local calendar never depends on Composio. An `OutlookTool` wrapper (`agents/business/tools/outlook.py`) exists alongside `GmailTool` for the Outlook toolkit.
 
 ---
 

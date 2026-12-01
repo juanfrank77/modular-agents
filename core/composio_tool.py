@@ -28,6 +28,16 @@ from core.logger import get_logger
 
 log = get_logger("composio_tool")
 
+# Managed auth config created by create_connection_link, per toolkit.
+_MANAGED_AUTH_CONFIG_PREFIX = "business-"
+# Managed Outlook OAuth scopes (minimal mail-only consent screen; Gmail uses
+# Composio's managed defaults). Widening scopes later means a fresh consent
+# round — keep this list deliberate.
+_OUTLOOK_OAUTH_SCOPES = "Mail.Read,Mail.ReadWrite,Mail.Send,offline_access,User.Read"
+
+# Toolkits supported by create_connection_link's managed-auth flow.
+SUPPORTED_MANAGED_TOOLKITS = ("gmail", "outlook")
+
 # Optional import — Composio may not be installed in every environment.
 try:
     from composio import Composio
@@ -240,3 +250,83 @@ class ComposioTool:
                 error=str(exc),
             )
             return [{"error": str(exc)}]
+
+    async def create_connection_link(self, toolkit: str) -> dict:
+        """Find or create the toolkit's managed auth config and mint a sign-in link.
+
+        SECURITY: the sign-in link binds whoever signs in to the agent
+        identity (``self._user_id``) — it must only ever be sent to
+        authorized chats (the agent's ``handle()`` auth gate covers this).
+
+        Args:
+            toolkit: Composio toolkit slug (``"gmail"`` or ``"outlook"``).
+
+        Returns:
+            ``{"redirect_url": ..., "connection_request_id": ...}`` on
+            success, or a dict with an ``"error"`` key on failure.
+        """
+        log.debug(
+            "create_connection_link",
+            event="composio_create_connection_link",
+            toolkit=toolkit,
+        )
+
+        def _sync_create_link() -> dict:
+            config_name = f"{_MANAGED_AUTH_CONFIG_PREFIX}{toolkit}-managed"
+            auth_config_id = self._find_managed_auth_config(toolkit, config_name)
+            if auth_config_id is None:
+                options: dict[str, Any] = {
+                    "type": "use_composio_managed_auth",
+                    "name": config_name,
+                }
+                if toolkit == "outlook":
+                    options["credentials"] = {"oauth_scopes": _OUTLOOK_OAUTH_SCOPES}
+                created = self._sdk.auth_configs.create(toolkit, options)
+                auth_config_id = getattr(created, "id", None)
+                log.info(
+                    "managed auth config created",
+                    event="composio_auth_config_created",
+                    toolkit=toolkit,
+                    auth_config_id=auth_config_id,
+                )
+            request = self._sdk.connected_accounts.link(self._user_id, auth_config_id)
+            return {
+                "redirect_url": getattr(request, "redirect_url", None),
+                "connection_request_id": getattr(request, "id", None),
+            }
+
+        try:
+            result: dict = await asyncio.to_thread(_sync_create_link)
+            log.debug(
+                "create_connection_link complete",
+                event="composio_create_connection_link_done",
+                toolkit=toolkit,
+            )
+            return result
+        except Exception as exc:
+            log.warning(
+                "create_connection_link failed",
+                event="composio_create_connection_link_error",
+                toolkit=toolkit,
+                error=str(exc),
+            )
+            return {"error": str(exc)}
+
+    def _find_managed_auth_config(self, toolkit: str, config_name: str) -> Any:
+        """Return the existing managed auth config id for the toolkit, else None.
+
+        Reads ``auth_configs.list()`` (its ``.items`` field — iterating the
+        response object yields field tuples, not items).
+        """
+        listing = self._sdk.auth_configs.list()
+        for cfg in getattr(listing, "items", None) or []:
+            cfg_dict = cfg.model_dump() if hasattr(cfg, "model_dump") else dict(cfg)
+            toolkit_field = cfg_dict.get("toolkit") or {}
+            toolkit_slug = (
+                toolkit_field.get("slug")
+                if isinstance(toolkit_field, dict)
+                else getattr(toolkit_field, "slug", None)
+            )
+            if cfg_dict.get("name") == config_name and toolkit_slug == toolkit:
+                return cfg_dict.get("id")
+        return None
