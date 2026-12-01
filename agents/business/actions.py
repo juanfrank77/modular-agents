@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 if TYPE_CHECKING:
     from agents.business.tools import BusinessTools
     from agents.business.tools.gmail import GmailTool
+    from agents.business.tools.outlook import OutlookTool
 
 
 class MissingRequiredArg(Exception):
@@ -23,6 +24,8 @@ class BusinessToolError(Exception):
     """Raised when a tool action call returns an {"error": ...} result."""
 
 
+# Mail providers supported by the ARCHIVE_EMAIL / MARK_READ actions.
+MAIL_PROVIDERS = ("gmail", "outlook")
 def _require_gmail(tools: "BusinessTools") -> "GmailTool":
     """Return the Gmail tool, or raise a scoped error if it is unavailable.
 
@@ -35,6 +38,39 @@ def _require_gmail(tools: "BusinessTools") -> "GmailTool":
             "Calendar and local files are unaffected."
         )
     return tools.gmail
+
+
+def _require_mail_provider(
+    tools: "BusinessTools", provider: str
+) -> "GmailTool | OutlookTool":
+    """Return the mail wrapper for ``provider``, or raise a scoped error.
+
+    The error names only the affected integration — other integrations are
+    never blocked by one provider being unavailable.
+    """
+    if provider == "gmail":
+        return _require_gmail(tools)
+    if provider == "outlook":
+        outlook = getattr(tools, "outlook", None)
+        if outlook is None:
+            raise BusinessToolError(
+                "Outlook unavailable — Microsoft account not connected. "
+                "Gmail, calendar, and local files are unaffected."
+            )
+        return outlook
+    raise BusinessToolError(
+        f"Unknown mail provider '{provider}'. Supported providers: gmail, outlook."
+    )
+
+
+def _parse_message_ids(raw: str) -> list[str]:
+    """Split a comma-separated message_ids string into a non-empty list."""
+    ids = [part.strip() for part in raw.replace(";", ",").split(",") if part.strip()]
+    if not ids:
+        raise BusinessToolError(
+            "message_ids must be a comma-separated list of message IDs"
+        )
+    return ids
 
 
 @dataclass
@@ -140,6 +176,26 @@ async def _run_draft_reply(tools: "BusinessTools", args: dict[str, str]) -> str:
     return f"✅ Draft reply created for {email_id}"
 
 
+async def _run_archive_email(tools: "BusinessTools", args: dict[str, str]) -> str:
+    """Archive messages via the selected mail provider (gmail or outlook)."""
+    provider = args.get("provider") or "gmail"
+    mail = _require_mail_provider(tools, provider)
+    ids = _parse_message_ids(args["message_ids"])
+    result = await mail.archive_emails(ids)
+    _check_error(result)
+    return f"✅ Archived {len(ids)} message(s) via {provider}"
+
+
+async def _run_mark_read(tools: "BusinessTools", args: dict[str, str]) -> str:
+    """Mark messages read via the selected mail provider (gmail or outlook)."""
+    provider = args.get("provider") or "gmail"
+    mail = _require_mail_provider(tools, provider)
+    ids = _parse_message_ids(args["message_ids"])
+    result = await mail.mark_read(ids)
+    _check_error(result)
+    return f"✅ Marked {len(ids)} message(s) read via {provider}"
+
+
 async def _run_read_local_file(tools: "BusinessTools", args: dict[str, str]) -> str:
     path = args["path"]
     result = await tools.local_file.read_file(path)
@@ -223,6 +279,49 @@ ACTIONS: dict[str, ActionSpec] = {
         description="Create a draft reply to an email.",
         describe=lambda a: f"Draft reply to message {a['email_id']}",
         execute=_run_draft_reply,
+    ),
+    "ARCHIVE_EMAIL": ActionSpec(
+        required=["message_ids"],
+        defaults={"provider": "gmail"},
+        schema={
+            "message_ids": {
+                "type": "string",
+                "description": "Comma-separated message IDs to archive",
+            },
+            "provider": {
+                "type": "string",
+                "enum": ["gmail", "outlook"],
+                "description": "Mail provider to act on (default: gmail)",
+            },
+        },
+        description=(
+            "Archive email messages — remove them from the inbox without "
+            "deleting (Gmail or Outlook)."
+        ),
+        describe=lambda a: (
+            f"Archive messages {a['message_ids']} via {a.get('provider') or 'gmail'}"
+        ),
+        execute=_run_archive_email,
+    ),
+    "MARK_READ": ActionSpec(
+        required=["message_ids"],
+        defaults={"provider": "gmail"},
+        schema={
+            "message_ids": {
+                "type": "string",
+                "description": "Comma-separated message IDs to mark as read",
+            },
+            "provider": {
+                "type": "string",
+                "enum": ["gmail", "outlook"],
+                "description": "Mail provider to act on (default: gmail)",
+            },
+        },
+        description="Mark email messages as read (Gmail or Outlook).",
+        describe=lambda a: (
+            f"Mark messages {a['message_ids']} read via {a.get('provider') or 'gmail'}"
+        ),
+        execute=_run_mark_read,
     ),
     "READ_LOCAL_FILE": ActionSpec(
         required=["path"],

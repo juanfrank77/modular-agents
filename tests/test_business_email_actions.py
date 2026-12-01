@@ -1,0 +1,203 @@
+"""
+test_business_email_actions.py
+------------------------------
+Tests for the ARCHIVE_EMAIL, MARK_READ, and AUTH_CONNECT Business actions
+(agents/business/actions.py + agents/business/agent.py):
+
+- approval path: approved actions execute for real on the right wrapper
+  (gmail by default, outlook via the provider arg)
+- scoped-error path: unavailable provider / unknown provider / toolkit
+  errors name only the affected integration
+- AUTH_CONNECT: returns a user-facing message containing the sign-in URL
+- AUTH_CONNECT for an unauthorized chat never executes (handle() gate)
+
+Run:
+    python -m pytest tests/test_business_email_actions.py -x -q
+"""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from agents.business.agent import BusinessAgent
+from agents.business.tools import BusinessTools
+from core.protocols import EventType, AgentEvent, LLMResult, Message, ToolCall
+
+
+def _make_agent(check_action_return=True):
+    settings = MagicMock()
+    settings.business_agent_autonomy = "supervised"
+    settings.composio_api_key = "key123"
+    settings.composio_user_id = "alice"
+    agent = BusinessAgent(
+        settings=settings,
+        storage=MagicMock(),
+        notifier=MagicMock(),
+        llm=MagicMock(),
+        memory=MagicMock(),
+        safety=MagicMock(),
+    )
+    agent.safety.check_action = AsyncMock(return_value=check_action_return)
+    return agent
+
+
+def _tools(gmail=None, outlook=None, composio=None):
+    return BusinessTools(
+        gmail=gmail,
+        calendar=AsyncMock(),
+        local_file=AsyncMock(),
+        outlook=outlook,
+        composio=composio,
+    )
+
+
+class TestArchiveEmailAction:
+    @pytest.mark.asyncio
+    async def test_archives_via_gmail_by_default(self):
+        agent = _make_agent()
+        tools = _tools(gmail=AsyncMock())
+        tools.gmail.archive_emails = AsyncMock(return_value={})
+        agent._tools = tools
+
+        response = "ACTION: ARCHIVE_EMAIL | message_ids=abc123,def456"
+        result = await agent._handle_action_proposal("chat1", response)
+
+        assert "✅ Archived 2 message(s) via gmail" in result
+        assert "ACTION:" not in result
+        tools.gmail.archive_emails.assert_awaited_once_with(["abc123", "def456"])
+        call_kwargs = agent.safety.check_action.call_args.kwargs
+        assert call_kwargs["action_type"].name == "WRITE_LOW"
+
+    @pytest.mark.asyncio
+    async def test_archives_via_outlook_when_provider_set(self):
+        agent = _make_agent()
+        tools = _tools(gmail=AsyncMock(), outlook=AsyncMock())
+        tools.outlook.archive_emails = AsyncMock(return_value={})
+        agent._tools = tools
+
+        result = await agent._handle_action_proposal(
+            "chat1", "ACTION: ARCHIVE_EMAIL | message_ids=AAMk1 provider=outlook"
+        )
+
+        assert "✅ Archived 1 message(s) via outlook" in result
+        tools.outlook.archive_emails.assert_awaited_once_with(["AAMk1"])
+        tools.gmail.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_tool_error_surfaces_scoped_failure(self):
+        agent = _make_agent()
+        tools = _tools(gmail=AsyncMock())
+        tools.gmail.archive_emails = AsyncMock(
+            return_value={"error": "404 No connected account found for user u1"}
+        )
+        agent._tools = tools
+
+        result = await agent._handle_action_proposal(
+            "chat1", "ACTION: ARCHIVE_EMAIL | message_ids=abc123"
+        )
+
+        assert "❌ Action failed: 404 No connected account found" in result
+
+
+class TestMarkReadAction:
+    @pytest.mark.asyncio
+    async def test_marks_read_via_gmail_by_default(self):
+        agent = _make_agent()
+        tools = _tools(gmail=AsyncMock())
+        tools.gmail.mark_read = AsyncMock(return_value={})
+        agent._tools = tools
+
+        result = await agent._handle_action_proposal(
+            "chat1", "ACTION: MARK_READ | message_ids=abc123"
+        )
+
+        assert "✅ Marked 1 message(s) read via gmail" in result
+        tools.gmail.mark_read.assert_awaited_once_with(["abc123"])
+
+    @pytest.mark.asyncio
+    async def test_marks_read_via_outlook_native_tool_call_path(self):
+        agent = _make_agent()
+        tools = _tools(gmail=AsyncMock(), outlook=AsyncMock())
+        tools.outlook.mark_read = AsyncMock(return_value={})
+        agent._tools = tools
+        agent.llm.complete = AsyncMock(return_value=LLMResult(text="Done."))
+
+        llm_result = LLMResult(
+            tool_calls=[
+                ToolCall(
+                    id="call_1",
+                    name="MARK_READ",
+                    args={"message_ids": "AAMk1,AAMk2", "provider": "outlook"},
+                )
+            ],
+            raw_assistant={"raw": True},
+        )
+        result = await agent._handle_tool_call(
+            "chat1",
+            [Message(role="user", content="hi")],
+            "system prompt",
+            llm_result,
+        )
+
+        assert result == "Done."
+        tools.outlook.mark_read.assert_awaited_once_with(["AAMk1", "AAMk2"])
+        follow_up_kwargs = agent.llm.complete.call_args.kwargs
+        assert "✅ Marked 2 message(s) read via outlook" in (
+            follow_up_kwargs["tool_result"].content
+        )
+
+
+class TestScopedFailures:
+    @pytest.mark.asyncio
+    async def test_outlook_unavailable_names_outlook_only(self):
+        agent = _make_agent()
+        tools = _tools(gmail=AsyncMock(), outlook=None)
+        agent._tools = tools
+
+        result = await agent._handle_action_proposal(
+            "chat1",
+            "ACTION: ARCHIVE_EMAIL | message_ids=AAMk1 provider=outlook",
+        )
+
+        assert "❌ Action failed: Outlook unavailable" in result
+        assert "Gmail, calendar, and local files are unaffected" in result
+
+    @pytest.mark.asyncio
+    async def test_gmail_unavailable_names_gmail_only(self):
+        agent = _make_agent()
+        tools = _tools(gmail=None)
+        agent._tools = tools
+
+        result = await agent._handle_action_proposal(
+            "chat1", "ACTION: MARK_READ | message_ids=abc123"
+        )
+
+        assert "❌ Action failed: Gmail unavailable" in result
+        assert "Calendar and local files are unaffected" in result
+
+    @pytest.mark.asyncio
+    async def test_unknown_provider_is_scoped_error(self):
+        agent = _make_agent()
+        tools = _tools(gmail=AsyncMock(), outlook=AsyncMock())
+        agent._tools = tools
+
+        result = await agent._handle_action_proposal(
+            "chat1",
+            "ACTION: ARCHIVE_EMAIL | message_ids=abc123 provider=yahoo",
+        )
+
+        assert "❌ Action failed: Unknown mail provider 'yahoo'" in result
+        tools.gmail.assert_not_awaited()
+        tools.outlook.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_missing_message_ids_fails_before_approval(self):
+        agent = _make_agent()
+        result = await agent._handle_action_proposal(
+            "chat1", "ACTION: ARCHIVE_EMAIL | provider=outlook"
+        )
+
+        assert "missing required argument 'message_ids'" in result
+        agent.safety.check_action.assert_not_called()

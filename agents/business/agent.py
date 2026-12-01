@@ -60,9 +60,12 @@ Autonomy level: supervised
 {action_instructions}
 
 TOOL AVAILABILITY: The calendar is a local store — it always works and has
-nothing to do with Google. Gmail depends on the Google (Composio) connection;
-if a Gmail action fails with "Gmail unavailable", tell the user only Gmail is
-affected and suggest calendar or local-file alternatives where sensible.
+nothing to do with Google. Gmail and Outlook each depend on their own
+Composio connection; if a mail action fails with "Gmail unavailable" or
+"Outlook unavailable", tell the user only that integration is affected and
+suggest calendar or local-file alternatives where sensible. A "No connected
+account" failure means that toolkit's account is not connected — offer
+AUTH_CONNECT for that toolkit (gmail or outlook) to mint a sign-in link.
 
 {context}
 
@@ -536,6 +539,8 @@ def _parse_action_type(raw: str) -> ActionType:
         "LIST_CALENDAR": ActionType.READ,
         "CALENDAR_DELETE": ActionType.DESTRUCTIVE,
         "DRAFT": ActionType.WRITE_LOW,
+        "ARCHIVE_EMAIL": ActionType.WRITE_LOW,
+        "MARK_READ": ActionType.WRITE_LOW,
         "READ_LOCAL_FILE": ActionType.READ,
         "WRITE_LOCAL_FILE": ActionType.WRITE_LOW,
         "READ": ActionType.READ,

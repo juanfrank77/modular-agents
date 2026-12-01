@@ -154,3 +154,84 @@ class GmailTool:
                 email_id=email_id,
             )
         return result
+
+    async def archive_emails(self, message_ids: list[str]) -> dict:
+        """Archive messages (remove them from the inbox without deleting).
+
+        Composio has no dedicated Gmail archive slug (verified by direct
+        slug resolution); ``GMAIL_BATCH_MODIFY_MESSAGES`` is the canonical
+        batch-modify endpoint — archiving = removing the ``INBOX`` label.
+
+        Args:
+            message_ids: Non-empty list of Gmail message IDs.
+
+        Returns:
+            Result dict from Composio (or ``"error"`` dict on failure).
+        """
+        _require_ids(message_ids, "archive_emails")
+        log.debug(
+            "archive_emails",
+            event="gmail_archive_emails",
+            count=len(message_ids),
+        )
+        result = await self._composio.execute(
+            "GMAIL_BATCH_MODIFY_MESSAGES",
+            messageIds=message_ids,
+            removeLabelIds=["INBOX"],
+        )
+        if "error" in result:
+            log.warning(
+                "archive_emails failed",
+                event="gmail_archive_emails_error",
+                error=result["error"],
+            )
+        else:
+            log.debug(
+                "archive_emails complete",
+                event="gmail_archive_emails_done",
+                count=len(message_ids),
+            )
+        return result
+
+    async def mark_read(self, message_ids: list[str]) -> dict:
+        """Mark messages as read (remove the ``UNREAD`` label).
+
+        Uses ``GMAIL_BATCH_MODIFY_MESSAGES`` — the canonical batch-modify
+        endpoint (no dedicated mark-read slug exists in the Composio Gmail
+        toolkit, verified by direct slug resolution).
+
+        Args:
+            message_ids: Non-empty list of Gmail message IDs.
+
+        Returns:
+            Result dict from Composio (or ``"error"`` dict on failure).
+        """
+        _require_ids(message_ids, "mark_read")
+        log.debug(
+            "mark_read",
+            event="gmail_mark_read",
+            count=len(message_ids),
+        )
+        result = await self._composio.execute(
+            "GMAIL_BATCH_MODIFY_MESSAGES",
+            messageIds=message_ids,
+            removeLabelIds=["UNREAD"],
+        )
+        if "error" in result:
+            log.warning(
+                "mark_read failed",
+                event="gmail_mark_read_error",
+                error=result["error"],
+            )
+        else:
+            log.debug(
+                "mark_read complete",
+                event="gmail_mark_read_done",
+                count=len(message_ids),
+            )
+        return result
+
+
+def _require_ids(message_ids: list[str], op: str) -> None:
+    if not message_ids or any(not str(mid).strip() for mid in message_ids):
+        raise ValueError(f"{op} requires a non-empty list of message IDs")
