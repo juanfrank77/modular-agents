@@ -289,3 +289,81 @@ class TestAuthConnectAction:
         assert response.success is False
         composio.create_connection_link.assert_not_awaited()
         agent.safety.check_action.assert_not_awaited()
+
+
+class TestListEmailsAction:
+    @pytest.mark.asyncio
+    async def test_lists_via_gmail_by_default_with_ids_preserved(self):
+        agent = _make_agent()
+        tools = _tools(gmail=AsyncMock())
+        tools.gmail.list_emails = AsyncMock(
+            return_value=[
+                {
+                    "messageId": "1a2316c23ad26f1b",
+                    "subject": "Security alert",
+                    "from": "google.com",
+                }
+            ]
+        )
+        agent._tools = tools
+
+        result = await agent._handle_action_proposal(
+            "chat1", "ACTION: LIST_EMAILS | max_results=3"
+        )
+
+        assert "1 most recent emails (gmail)" in result
+        assert "[google.com] Security alert" in result
+        # The message id must survive verbatim so ARCHIVE/MARK_READ/DRAFT can
+        # target it afterwards — identifiers are never truncated.
+        assert "id=1a2316c23ad26f1b" in result
+        tools.gmail.list_emails.assert_awaited_once_with(max_results=3)
+        call_kwargs = agent.safety.check_action.call_args.kwargs
+        assert call_kwargs["action_type"].name == "READ"
+
+    @pytest.mark.asyncio
+    async def test_lists_via_outlook_with_graph_sender_shape(self):
+        agent = _make_agent()
+        tools = _tools(gmail=AsyncMock(), outlook=AsyncMock())
+        tools.outlook.list_emails = AsyncMock(
+            return_value=[
+                {
+                    "id": "AAMkLONGID=",
+                    "subject": "Quarterly report",
+                    "from": {"emailAddress": {"name": "Ana", "address": "ana@x.com"}},
+                    "receivedDateTime": "2026-12-01T09:00:00Z",
+                }
+            ]
+        )
+        agent._tools = tools
+
+        result = await agent._handle_action_proposal(
+            "chat1", "ACTION: LIST_EMAILS | provider=outlook"
+        )
+
+        assert "(outlook)" in result
+        assert "[ana@x.com] Quarterly report (2026-12-01T09:00:00Z)" in result
+        assert "id=AAMkLONGID=" in result
+        tools.outlook.list_emails.assert_awaited_once_with(max_results=10)
+
+    @pytest.mark.asyncio
+    async def test_scoped_error_when_provider_unavailable(self):
+        agent = _make_agent()
+        agent._tools = _tools(gmail=AsyncMock(), outlook=None)
+
+        result = await agent._handle_action_proposal(
+            "chat1", "ACTION: LIST_EMAILS | provider=outlook"
+        )
+
+        assert "❌" in result
+        assert "Outlook unavailable" in result
+
+    @pytest.mark.asyncio
+    async def test_empty_inbox_message(self):
+        agent = _make_agent()
+        tools = _tools(gmail=AsyncMock())
+        tools.gmail.list_emails = AsyncMock(return_value=[])
+        agent._tools = tools
+
+        result = await agent._handle_action_proposal("chat1", "ACTION: LIST_EMAILS")
+
+        assert "No emails found in the gmail inbox" in result

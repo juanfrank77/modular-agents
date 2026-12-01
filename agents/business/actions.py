@@ -172,6 +172,51 @@ async def _run_list_calendar(tools: "BusinessTools", args: dict[str, str]) -> st
     return f"📅 Calendar for {day.isoformat()} ({len(events)} events):\n" + "\n".join(lines)
 
 
+def _format_email(index: int, email: dict) -> str:
+    """One readable line per email; ids preserved verbatim for follow-up actions."""
+    sender = email.get("from") or email.get("sender") or "?"
+    if isinstance(sender, dict):
+        # Graph shape: {"emailAddress": {"name": ..., "address": ...}}
+        addr = sender.get("emailAddress") or {}
+        sender = addr.get("address") or addr.get("name") or "?"
+    subject = email.get("subject") or "(no subject)"
+    date = (
+        email.get("receivedDateTime")
+        or email.get("dateSent")
+        or email.get("date")
+        or ""
+    )
+    email_id = email.get("id") or email.get("messageId") or ""
+    line = f"{index}. [{sender}] {subject}"
+    if date:
+        line += f" ({date})"
+    if email_id:
+        line += f" — id={email_id}"
+    return line
+
+
+async def _run_list_emails(tools: "BusinessTools", args: dict[str, str]) -> str:
+    """List recent inbox emails via the connected mail provider (read-only)."""
+    provider = (args.get("provider") or "gmail").strip().lower()
+    try:
+        max_results = max(1, min(int(args.get("max_results") or 10), 25))
+    except (TypeError, ValueError):
+        max_results = 10
+
+    wrapper = _require_mail_provider(tools, provider)
+    emails = await wrapper.list_emails(max_results=max_results)
+    if emails and isinstance(emails[0], dict) and "error" in emails[0]:
+        raise BusinessToolError(str(emails[0]["error"]))
+    if not emails:
+        return f"📭 No emails found in the {provider} inbox."
+    lines = [
+        _format_email(i + 1, e)
+        for i, e in enumerate(emails)
+        if isinstance(e, dict)
+    ]
+    return f"📬 {len(lines)} most recent emails ({provider}):\n" + "\n".join(lines)
+
+
 async def _run_draft_reply(tools: "BusinessTools", args: dict[str, str]) -> str:
     email_id = args["email_id"]
     gmail = _require_gmail(tools)
@@ -307,6 +352,24 @@ ACTIONS: dict[str, ActionSpec] = {
         description="List calendar events for a day (read-only, uses the local calendar).",
         describe=lambda a: f"List calendar events for {a['date'] or 'today'}",
         execute=_run_list_calendar,
+    ),
+    "LIST_EMAILS": ActionSpec(
+        required=[],
+        defaults={"provider": "gmail", "max_results": "10"},
+        schema={
+            "provider": {
+                "type": "string",
+                "enum": ["gmail", "outlook"],
+                "description": "Mail provider to read from (gmail or outlook). Default: the reader profile's mailbox preference.",
+            },
+            "max_results": {
+                "type": "string",
+                "description": "How many recent emails to list (1-25, default 10).",
+            },
+        },
+        description="List recent inbox emails for a provider (read-only).",
+        describe=lambda a: f"List {a['max_results'] or 10} recent emails ({a['provider']})",
+        execute=_run_list_emails,
     ),
     "DRAFT": ActionSpec(
         required=["email_id", "body"],

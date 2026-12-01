@@ -537,6 +537,7 @@ def _parse_action_type(raw: str) -> ActionType:
         "SEND_MESSAGE": ActionType.WRITE_HIGH,
         "CALENDAR_WRITE": ActionType.WRITE_HIGH,
         "LIST_CALENDAR": ActionType.READ,
+        "LIST_EMAILS": ActionType.READ,
         "CALENDAR_DELETE": ActionType.DESTRUCTIVE,
         "DRAFT": ActionType.WRITE_LOW,
         "ARCHIVE_EMAIL": ActionType.WRITE_LOW,
