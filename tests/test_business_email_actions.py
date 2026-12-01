@@ -144,8 +144,10 @@ class TestMarkReadAction:
         assert result == "Done."
         tools.outlook.mark_read.assert_awaited_once_with(["AAMk1", "AAMk2"])
         follow_up_kwargs = agent.llm.complete.call_args.kwargs
+        # personal/main carries the F5 contract: ALL tool results are passed
+        # back as a list (tool_results), not a single tool_result.
         assert "✅ Marked 2 message(s) read via outlook" in (
-            follow_up_kwargs["tool_result"].content
+            follow_up_kwargs["tool_results"][0].content
         )
 
 
