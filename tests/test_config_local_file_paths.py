@@ -24,8 +24,12 @@ from core.config import load_settings
 
 @pytest.fixture(autouse=True)
 def _clear_local_file_env(monkeypatch):
+    # Hermeticity: the operator's real .env may define these (load_dotenv
+    # only fills vars not already in os.environ, so a value leaked into the
+    # process environment would silently win over the test's tmp .env).
     monkeypatch.delenv("LOCAL_FILE_PATHS", raising=False)
     monkeypatch.delenv("MEMORY_SOLUTIONS_DIR", raising=False)
+    monkeypatch.delenv("MEMORY_CONTEXT_DIR", raising=False)
 
 
 def _write_env(tmp_path: Path, extra: str = "") -> Path:
