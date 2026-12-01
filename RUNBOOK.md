@@ -170,6 +170,32 @@ To add a chat to the permanent allowlist instead (no pairing code needed):
 
 ---
 
+## Telegram commands
+
+Commands available in any paired Telegram chat. Plain messages don't need a
+command — they route automatically (see ARCHITECTURE.md for the routing order).
+
+| Command | What it does |
+|---|---|
+| `/help` | List available commands |
+| `/model` | Show the effective model for this chat (override or global default) |
+| `/model <model-id>` | Set a model override for this chat only (persists across restarts) |
+| `/model reset` | Clear this chat's override, back to the default |
+| `/agents` | Show available agents as buttons; tap one to lock this chat to it |
+| `/agents unlock` | Clear the agent lock, back to automatic routing |
+| `/planmode` | Toggle plan mode (plan → approve → execute) for the current agent |
+| `/planmode [agent]` | Toggle plan mode for one specific agent (or all with no argument) |
+| `/newagent` | Start the interactive agent-creator wizard |
+| `/unlock <chat_id>` | Admin only: clear a pairing lockout for a chat |
+
+Routing without commands:
+
+- `@agentname your message` — send one message to a specific agent without locking.
+- Plain text — routed automatically; the active agent is shown in each reply.
+- Approve/Deny buttons on approval prompts — inline buttons bound to the requesting chat; they expire with the approval timeout (`WRITE_HIGH` 300s, `EXECUTE` 300s, `DESTRUCTIVE` 600s; configurable via `APPROVAL_TIMEOUTS`).
+
+---
+
 ## Memory and sessions
 
 ### View conversation history
