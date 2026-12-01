@@ -94,7 +94,7 @@ You (Telegram) → Message Bus → Agent → LLM → Response
 | DevOps agent | `gh` CLI, `railway` CLI | `gh auth login` and `railway login` |
 | Web search | `TAVILY_API_KEY` (optional) | Get key from [tavily.com](https://tavily.com) |
 | Voice messages | `ffmpeg` installed on host | `apt install ffmpeg` (Debian/Ubuntu) — needed to convert Telegram voice notes before transcription |
-| External apps (Gmail, Calendar Notion, etc.) | `COMPOSIO_API_KEY` + OAuth | `composio login` and `composio link <service>` |
+| External apps (Gmail, Outlook, Notion, etc.) | `COMPOSIO_API_KEY` + OAuth | Managed OAuth sign-in link — see [Connecting external apps](#connecting-external-apps) |
 
 ### LLM Provider Options
 
@@ -451,34 +451,112 @@ Before declaring work complete, the agent runs `_run_validation_contract()`: the
 
 ## Connecting external apps 
 
-[Composio](https://composio.dev) gives agents access to 1000+ integrations — Gmail, Google Calendar, Slack, Notion, and more — through a single Python SDK.
+[Composio](https://composio.dev) gives agents access to 1000+ integrations — Gmail, Outlook, Slack, Notion, and more — through a single Python SDK.
 
 ### Setup
-
-```bash
-uv pip install composio-anthropic
-composio login
-composio link gmail        # one-time OAuth per service
-composio link googlecalendar
-```
 
 Set `COMPOSIO_API_KEY` and optionally `COMPOSIO_USER_ID` in `.env`:
 ```
 COMPOSIO_API_KEY=your_composio_api_key_here
-# Optional: for multi-user deployments, specify the user entity ID
+# Optional: scopes connected accounts to a user entity. MUST match the id
+# the wrappers execute with — an unset user_id runs as "default" and will
+# not see accounts connected for another user id.
 COMPOSIO_USER_ID=your_composio_user_id_here
 ```
+
+The legacy `composio login` / `composio link <service>` CLI commands predate the
+current platform API (the v1 REST endpoints they used return `410 Gone`). Use one
+of the two verified flows below instead.
+
+### Connecting an account (verified flows)
+
+An installed SDK wrapper is **not** a connection: `build_tools()` returning a
+`GmailTool` and `gmail_available: true` only mean the wrapper was constructed.
+Until a connected account exists for your `COMPOSIO_USER_ID`, every execute
+fails with `404 No connected account found for user ID … for toolkit gmail`.
+
+**Option A — Composio dashboard (easiest):** log in at composio.dev →
+*Auth Configs* → *Create* → pick the toolkit (e.g. Gmail or Outlook) → choose
+the managed OAuth option → *Connect Account* → open the sign-in link and
+approve the permissions. Composio hosts the OAuth app *and* the redirect —
+no app registration, no callback server on your machine.
+
+**Option B — SDK (what the agents themselves can do):**
+
+```python
+from composio import Composio
+
+c = Composio(api_key=settings.composio_api_key)
+uid = settings.composio_user_id
+
+# 1. Managed auth config (Composio hosts the OAuth app; no Entra/Google
+#    console work). Narrow scopes so the consent screen stays minimal.
+cfg = c.auth_configs.create("outlook", {
+    "type": "use_composio_managed_auth",
+    "name": "business-outlook",
+    "credentials": {"oauth_scopes": "Mail.Read,Mail.ReadWrite,Mail.Send,offline_access,User.Read"},
+})
+
+# 2. Mint a sign-in link. This is the whole Telegram UX: post the URL,
+#    the user taps it and signs in with their account in any browser —
+#    phone included. Nothing touches the agent's server.
+req = c.connected_accounts.link(uid, cfg.id)
+print(req.redirect_url)   # https://connect.composio.dev/link/lk_…
+
+# 3. After the user signs in, verify:
+acct = c.connected_accounts.wait_for_connection(req.id)
+print(acct.status)        # ACTIVE
+```
+
+Gotchas learned the hard way:
+- `connected_accounts.initiate(...)` returns `400` for managed OAuth — use
+  `link(...)`.
+- Every call to `link()` creates a real connection request, including
+  exploratory/inspection calls — abandoned ones linger as `EXPIRED` rows.
+- The v1 REST endpoints (`/api/v1/auth_configs`, `/api/v1/toolkits/*`) are gone
+  (`410`); use the SDK surface.
+- List responses are pydantic objects — read `.items`; iterating the response
+  object yields `(field, value)` tuples, not accounts.
+
+### Verifying the connection
+
+```bash
+cd <repo root> && .venv/bin/python scripts/composio_verify.py             # list slugs
+.venv/bin/python scripts/composio_verify.py --check GMAIL_SEND_EMAIL      # resolve one slug
+.venv/bin/python scripts/composio_verify.py --fetch                       # fetch 1 real email
+```
+
+A clean `--fetch` (HTTP 200, real messages) is the only proof that matters.
+Programmatically, `Composio(...).connected_accounts.list().items` should show
+the toolkit with status `ACTIVE`.
+
+### Toolkit notes
+
+- **Gmail** — first-class wrapper (`agents/business/tools/gmail.py`):
+  fetch, send, draft. Slugs: `GMAIL_FETCH_EMAILS`, `GMAIL_SEND_EMAIL`,
+  `GMAIL_CREATE_EMAIL_DRAFT`.
+- **Outlook** — full toolkit on Microsoft Graph. Mail slugs:
+  `OUTLOOK_SEND_EMAIL`, `OUTLOOK_CREATE_DRAFT` → `OUTLOOK_SEND_DRAFT`
+  (Graph's direct-send endpoint returns `202` with no message details, so use
+  draft-then-send when you need a tracked send), `OUTLOOK_REPLY_EMAIL`,
+  `OUTLOOK_QUERY_EMAILS`, `OUTLOOK_GET_MESSAGE`, `OUTLOOK_LIST_MESSAGES`.
+  Note: `OUTLOOK_CREATE_EMAIL_DRAFT` does **not** exist. Calendar slugs differ
+  from mail (`OUTLOOK_CREATE_CALENDAR_EVENT` exists; `OUTLOOK_CREATE_EVENT`
+  does not), and calendar scopes are a separate consent decision.
+- The curated `tools.get(toolkits=[...])` listing is truncated and incomplete —
+  a missing slug there is not evidence a slug is gone. Resolve directly with
+  `tools.get(user_id, slug=...)`; an empty result means the slug does not exist.
 
 ### Using ComposioTool in an agent
 
 ```python
 from core.composio_tool import ComposioTool
 
-composio = ComposioTool(api_key=settings.composio_api_key)
+composio = ComposioTool(api_key=settings.composio_api_key, user_id=settings.composio_user_id)
 result = await composio.execute("GMAIL_FETCH_EMAILS", max_results=10)
 ```
 
-The Business Agent includes ready-made `GmailTool` and `CalendarTool` wrappers in `agents/business/tools/` that map to common Composio slugs. Instantiate them with a `ComposioTool` instance.
+The Business Agent includes ready-made `GmailTool` and `CalendarTool` wrappers in `agents/business/tools/` that map to common Composio slugs. Instantiate them with a `ComposioTool` instance. Wrappers degrade per-integration: a missing credential or SDK turns that one integration to `None` with a warning — the local calendar never depends on Composio.
 
 ---
 
