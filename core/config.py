@@ -183,13 +183,18 @@ def _optional(key: str, default: str = "") -> str:
     return os.getenv(key, default)
 
 
-def _local_file_paths(memory_context_dir: Path) -> list[Path]:
+def _local_file_paths(
+    memory_context_dir: Path, solutions_dir: Path | None = None
+) -> list[Path]:
     """Build the local-file allowlist for the LocalFileTool.
 
     Agents keep their own context assets (repos, preferences, mission state)
     under memory_context_dir, so that directory is always allowed — F1 in
-    docs/specs/known-failure-modes.md. LOCAL_FILE_PATHS adds extra roots on
-    top; duplicates are dropped.
+    docs/specs/known-failure-modes.md. The solutions dir (agent-authored
+    artefacts, e.g. email digests) is also always allowed when given — skills
+    auto-save there and LocalFileTool.write_file creates the directory on
+    first write. LOCAL_FILE_PATHS adds extra roots on top; duplicates are
+    dropped.
     """
     paths = [
         Path(p.strip())
@@ -198,6 +203,8 @@ def _local_file_paths(memory_context_dir: Path) -> list[Path]:
     ]
     if memory_context_dir not in paths:
         paths.append(memory_context_dir)
+    if solutions_dir is not None and solutions_dir not in paths:
+        paths.append(solutions_dir)
     return paths
 
 
@@ -316,7 +323,8 @@ def load_settings(env_path: Path = Path(".env")) -> Settings:
         log_format=_optional("LOG_FORMAT", "json"),
         approval_timeouts=approval_timeouts,
         local_file_paths=_local_file_paths(
-            Path(_optional("MEMORY_CONTEXT_DIR", "memory/context"))
+            Path(_optional("MEMORY_CONTEXT_DIR", "memory/context")),
+            Path(_optional("MEMORY_SOLUTIONS_DIR", "memory/solutions")),
         ),
         quiet_hours_enabled=_optional("QUIET_HOURS_ENABLED", "true").lower() == "true",
         quiet_hours_windows=quiet_hours_windows,
